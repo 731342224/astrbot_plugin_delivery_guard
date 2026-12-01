@@ -1,0 +1,20 @@
+{
+  "auto_notify_ai_on_next_turn": {
+    "description": "下次对话自动播报失败记录",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，将在下次对话请求大模型时自动把 24 小时内尚未告知的失败记录及中文归因注入上下文；同一批记录仅成功告知一次，不反复刷屏。"
+  },
+  "ledger_retention_days": {
+    "description": "失败记录本地保留天数",
+    "type": "int",
+    "default": 14,
+    "hint": "失败账本记录在本地保留的天数（默认 14 天）。插件启动时及跨天会自动清理超过该天数的过期历史记录。"
+  },
+  "notify_global_errors": {
+    "description": "向任意会话播报无归属的全局异常",
+    "type": "bool",
+    "default": false,
+    "hint": "当后台主动生成（llm_generate）报错且无法识别所属会话时，是否允许在任意下次对话中播报。多用户或群聊场景建议保持关闭以防串话；WebUI 侧边栏始终可查看全部记录。"
+  }
+}

@@ -1,0 +1,56 @@
+# 📑 更新日志 (Changelog)
+
+本项目遵循语义化版本规范，记录 `astrbot_plugin_delivery_guard`（发送失败记账与感知管家）每一次迭代的功能新增与问题修复。
+
+---
+
+## [v1.1.0] - 2026-12-01
+### ✨ 新增与核心改进
+- **补齐普通对话回复的投递失败监听**：
+  - 通过 `@filter.on_decorating_result()` 包装当前 `event.send` / `event.send_streaming`，覆盖普通对话回复发往平台时的超时、断连或失败字典返回（与 `context.send_message` 主动推送去重区分）。
+- **明确区分 5 类故障环节**：
+  - 账本记录与提示词注入新增 `failure_stage`（`对话回复投递`、`主动推送/定时消息投递`、`大模型回复生成`、`后台主动生成任务`、`插件自身注入`），让 AI 能准确说清失败发生在哪个环节。
+- **多会话隐私隔离、零缓存破坏临时注入与防上下文污染**：
+  - 优先通过 `extra_user_content_parts` + `TextPart(...).mark_as_temp()` 进行当轮临时片段无感注入，不改写 `system_prompt`、不破坏 Prompt Cache（兼容旧版 AstrBot `< 4.24` 自动回退）。
+  - 新增配置项 `notify_global_errors`（默认 `false`），默认禁止将无归属全局异常广播到其他私聊或群聊，且禁止从 `system_prompt` 提取失败摘要。
+  - `build_folded_prompt` 改用 `<delivery_failure_notice>` 边界标签、中性称呼（“对方/用户”）、带日期时间格式（`MM-DD HH:MM`），并限制最多 5 组与总字符上限；`check_failed_ledger` 返回对正文与报错做二次截断并限制总输出在 2500 字以内。
+- **Tool Loop 确认锁与错误分类准确性修复**：
+  - `on_llm_response` 识别 `tools_call_name` / `role == "tool"` 中间轮次，延迟至最终答复生成后再标记 `notified_to_ai = True`，同轮 Tool Loop 不重复注入。
+  - HTTP 状态码（`400/401/403/429/500/502/503/504`）改用正则词边界/语境匹配，消除端口号或消息 ID 误判；新增 `鉴权或配额异常`、`风控或内容拦截`、`上下文或参数异常` 分类，并落盘前自动脱敏密钥与凭据。
+- **性能、稳定性与 WebUI 控制面板升级**：
+  - `FailedLedger` 增加内存缓存、最大 1000 条限制、跨天惰性清理、`fsync` 落盘及损坏文件时间戳备份；`terminate()` 安全还原钩子不误伤其他插件。
+  - 控制面板全面升级为现代化仪表盘布局（同步 AstrBot 亮/暗双主题与动态主色）：新增可点击 KPI 卡片与三类占比条、近 14 日异常趋势柱状图、原因条形分布与故障环节快筛、会话筛选与排序、搜索关键词高亮、单条标记已处理/删除、原始报错一键复制以及 JSON 导出预览弹窗。
+  - 新增零依赖本机 Node 开发工具链（`npm run preview` / `check` / `pack` 与 `node --test` 前端测试），仅作用于本地开发与构建，发行包自动剔除所有开发文件，保证插件运行时零 Node 依赖。
+
+---
+
+## [v1.0.2] - 2026-11-21
+### 🐛 修复
+- **修复 `@llm_tool` 参数类型校验失败问题**：
+  - 将 `check_failed_ledger` 文档字符串中的 `limit(integer)` 修正为 AstrBot 支持的 `limit(number)`，并在方法内兼容 `float` / 字符串到整数的安全转换，解决加载插件时报错 `LLM 函数工具 ... 不支持的参数类型: integer`。
+
+---
+
+## [v1.0.1] - 2026-11-21
+### 🐛 修复
+- **修复 Linux/Docker 环境上传 ZIP 插件报错问题**：
+  - 修复此前使用 Windows `Compress-Archive` 打包导致压缩包内路径分隔符为反斜杠（`\`）的问题，导致 Linux 版 AstrBot 在校验插件压缩包时无法识别 `astrbot_plugin_delivery_guard/metadata.yaml` 而抛出 `ValueError: 压缩包不是合法的 AstrBot 插件：未找到 metadata.yaml 或 metadata.yml`。
+  - 现改用标准 POSIX 正斜杠（`/`）生成跨平台规范 ZIP 压缩包。
+
+---
+
+## [v1.0.0] - 2026-11-21
+### ✨ 首次发布
+- **纯失败记账核心引擎 (`core/ledger.py`)**：
+  - 正常消息发送零写入、零干预；仅在出错时原子写入 `data/plugin_data/astrbot_plugin_delivery_guard/failed_ledger.json`。
+  - 支持将底层异常自动归类为规范中文标签：`请求超时`、`网络连接失败`、`接口限流`、`服务端异常`、`插件注入异常`、`其他异常`。
+  - 具备 JSON 损坏自愈能力：读取异常时自动备份损坏文件至 `failed_ledger.json.bak` 并重建空账本继续运行。
+- **三类底层异常全覆盖 (`main.py`)**：
+  - 包装 `context.send_message` 捕获平台投递失败（`delivery_error`），不进行任何后台自动重发。
+  - 通过 `@filter.on_llm_response()` 与 `context.llm_generate` 捕获大模型 API 调用/超时/限流报错（`llm_api_error`）。
+  - 在 `@filter.on_llm_request()` 外层包裹全量异常自保 `try...except`，注入出错时记录 `plugin_error` 并无条件放行正常对话。
+- **单次防刷屏折叠注入与 AI 主动查账**：
+  - 严格采用 `notified_to_ai` 单次注入锁 + 24 小时窗口 + `inject_attempts < 2` 上限 + 连续同类错误自动折叠，且仅当本轮大模型请求成功返回后才将 `notified_to_ai` 置为 `True`。
+  - 新增 `@llm_tool(name="check_failed_ledger")` 工具，支持 AI 根据主人追问主动翻查历史失败记录。
+- **WebUI 侧边栏可视化账本 (`views/delivery-ledger/`)**：
+  - 自动挂载 AstrBot 侧边栏页面，展示今日/保留期内各原因统计、三类故障分布、明细搜索筛选及一键清空账本功能，适配亮/暗双主题。
