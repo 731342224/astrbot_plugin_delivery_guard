@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>发送失败记账与感知管家 · 控制面板</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="bridgeBanner" class="bridge-banner hidden" role="status">
+    <span>当前处于独立预览状态或暂未连接到 AstrBot 后端。请在 AstrBot 管理面板左侧「扩展功能 → 发送失败账本」中打开以连接真实数据。</span>
+  </div>
+
+  <div class="app-shell">
+    <!-- 顶部栏 -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="logo-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path d="M12 8v4" />
+            <path d="M12 16h.01" />
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="title-line">
+            <h1>发送失败记账与感知管家</h1>
+            <span class="version-pill" id="versionBadge">v1.1.0</span>
+          </div>
+          <div class="status-pills">
+            <span class="meta-pill" id="autoNotifyPill">自动播报：开启</span>
+            <span class="meta-pill" id="globalNotifyPill">全局广播：关闭</span>
+            <span class="meta-pill" id="retentionPill">保留 14 天</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-secondary" id="openExportModalBtn" title="导出当前筛选或全量账本 JSON">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>导出 JSON</span>
+        </button>
+        <button type="button" class="btn btn-secondary" id="refreshBtn" title="重新加载账本数据">
+          <svg class="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+            <path d="M21 3v5h-5" />
+          </svg>
+          <span>刷新</span>
+        </button>
+        <button type="button" class="btn btn-danger-soft" id="openClearModalBtn" title="清空所有历史失败记录">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18" />
+            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+          </svg>
+          <span>清空账本</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 关键指标卡片 -->
+    <section class="kpi-grid" aria-label="失败统计概览">
+      <button type="button" class="kpi-card" id="kpiTodayCard" data-kpi="today">
+        <div class="kpi-head">
+          <span class="kpi-label">今日异常</span>
+          <span class="kpi-dot dot-danger"></span>
+        </div>
+        <div class="kpi-value" id="todayTotalVal">0</div>
+        <div class="kpi-sub">点击快速筛选今天记录</div>
+      </button>
+
+      <button type="button" class="kpi-card" id="kpiPeriodCard" data-kpi="all">
+        <div class="kpi-head">
+          <span class="kpi-label" id="periodTotalLabel">近 14 日累计</span>
+          <span class="kpi-dot dot-accent"></span>
+        </div>
+        <div class="kpi-value" id="periodTotalVal">0</div>
+        <div class="kpi-sub" id="totalLedgerSub">本地账本共 0 条记录</div>
+      </button>
+
+      <button type="button" class="kpi-card" id="kpiPendingCard" data-kpi="pending">
+        <div class="kpi-head">
+          <span class="kpi-label">待告知 AI</span>
+          <span class="kpi-dot dot-warn" id="kpiPendingDot"></span>
+        </div>
+        <div class="kpi-value" id="pendingCountVal">0</div>
+        <div class="kpi-sub" id="pendingSubHint">24h 内未播报且未达上限</div>
+      </button>
+
+      <div class="kpi-card kpi-card-static">
+        <div class="kpi-head">
+          <span class="kpi-label">保留期内三类占比</span>
+          <span class="kpi-label-sub" id="periodShareTotal">0 次</span>
+        </div>
+        <div class="stacked-bar" id="typeStackedBar" aria-hidden="true">
+          <span class="stack-seg stack-delivery" id="stackDelivery" style="width: 0%"></span>
+          <span class="stack-seg stack-llm" id="stackLlm" style="width: 0%"></span>
+          <span class="stack-seg stack-plugin" id="stackPlugin" style="width: 0%"></span>
+        </div>
+        <div class="type-legend-row">
+          <button type="button" class="legend-chip" data-quick-type="delivery_error">
+            <i class="legend-dot dot-danger"></i>
+            <span>投递</span>
+            <strong id="typeDeliveryVal">0</strong>
+          </button>
+          <button type="button" class="legend-chip" data-quick-type="llm_api_error">
+            <i class="legend-dot dot-warn"></i>
+            <span>模型</span>
+            <strong id="typeLlmVal">0</strong>
+          </button>
+          <button type="button" class="legend-chip" data-quick-type="plugin_error">
+            <i class="legend-dot dot-purple"></i>
+            <span>插件</span>
+            <strong id="typePluginVal">0</strong>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 趋势与归因洞察面板 -->
+    <section id="insightsCard" class="card insights-card">
+      <div class="card-header">
+        <div>
+          <h2>异常趋势与归因分析</h2>
+          <p class="card-desc">点击趋势柱、原因排行或故障环节即可联动筛选下方明细</p>
+        </div>
+        <div class="card-header-actions">
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="resetInsightsFilterBtn">清除筛选</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnToggleInsights" aria-expanded="true">收起</button>
+        </div>
+      </div>
+
+      <div id="insightsBody" class="insights-body">
+        <div class="insights-grid">
+          <!-- 左栏：近 14 日异常趋势柱状图 -->
+          <div class="insight-pane">
+            <div class="pane-head">
+              <span class="pane-title" id="trendTitle">近 14 日异常趋势</span>
+              <span class="pane-hint" id="trendSelectedHint">点击柱子按日筛选</span>
+            </div>
+            <div class="trend-chart-wrap">
+              <div id="trendBars" class="trend-bars" role="list" aria-label="每日失败次数趋势"></div>
+            </div>
+          </div>
+
+          <!-- 右栏：失败原因条形分布 -->
+          <div class="insight-pane">
+            <div class="pane-head">
+              <span class="pane-title">失败原因分布</span>
+              <span class="pane-hint">今日 / 周期总计</span>
+            </div>
+            <div id="reasonBars" class="reason-bars"></div>
+          </div>
+        </div>
+
+        <!-- 故障环节快筛 -->
+        <div class="stage-strip">
+          <span class="stage-strip-label">故障环节：</span>
+          <div id="stagePills" class="stage-pills"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 多维筛选与列表容器 -->
+    <section class="card list-card">
+      <div class="toolbar">
+        <div class="search-row">
+          <div class="search-input-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input
+              type="search"
+              id="searchInput"
+              class="search-input"
+              placeholder="搜索会话 origin、故障环节、正文摘要、错误详情或 ID..."
+              autocomplete="off"
+            />
+            <button type="button" id="btnClearSearch" class="clear-search-btn hidden" title="清空搜索">×</button>
+          </div>
+
+          <div class="toolbar-selects">
+            <label class="select-wrap">
+              <span>会话</span>
+              <select id="originSelect" class="form-select">
+                <option value="all">全部会话</option>
+              </select>
+            </label>
+            <label class="select-wrap">
+              <span>排序</span>
+              <select id="sortSelect" class="form-select">
+                <option value="time_desc">最新发生</option>
+                <option value="time_asc">最早发生</option>
+                <option value="pending_first">待告知优先</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="pills-toolbar">
+          <div class="pill-group" id="typeTabs" role="tablist" aria-label="故障大类筛选">
+            <button type="button" class="filter-pill active" data-type="all">全部大类</button>
+            <button type="button" class="filter-pill" data-type="delivery_error">平台投递</button>
+            <button type="button" class="filter-pill" data-type="llm_api_error">大模型 API</button>
+            <button type="button" class="filter-pill" data-type="plugin_error">插件注入</button>
+          </div>
+
+          <div class="pill-group" id="statusTabs" role="tablist" aria-label="播报状态筛选">
+            <button type="button" class="filter-pill active" data-status="all">全部状态</button>
+            <button type="button" class="filter-pill" data-status="pending">待告知 AI</button>
+            <button type="button" class="filter-pill" data-status="notified">已告知</button>
+            <button type="button" class="filter-pill" data-status="inactive">上限 / 过期</button>
+          </div>
+        </div>
+
+        <div class="active-bar">
+          <span id="recordsCountLabel" class="records-count">共 0 条记录</span>
+          <div id="activeFilterChips" class="active-chips"></div>
+        </div>
+      </div>
+
+      <div id="recordsList" class="records-list"></div>
+
+      <div id="loadMoreWrap" class="load-more-wrap hidden">
+        <button type="button" class="btn btn-secondary btn-sm" id="loadMoreBtn">加载更多记录</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- 导出 JSON 弹窗 -->
+  <div id="exportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="exportModalTitle">导出失败账本 JSON</h3>
+          <p class="modal-sub" id="exportMeta">准备中...</p>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="exportModal" aria-label="关闭">×</button>
+      </div>
+      <div class="export-controls">
+        <label class="select-wrap">
+          <span>导出范围</span>
+          <select id="exportScopeSelect" class="form-select">
+            <option value="filtered">当前筛选结果</option>
+            <option value="all">全部本地记录</option>
+          </select>
+        </label>
+      </div>
+      <textarea id="exportPreview" class="export-preview" rows="12" readonly></textarea>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" id="copyExportBtn">复制 JSON</button>
+        <button type="button" class="btn btn-primary" id="downloadExportBtn">下载文件</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 清空确认弹窗 -->
+  <div id="clearModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="clearModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="clearModalTitle">确认清空失败账本？</h3>
+        <button type="button" class="icon-close" data-close-modal="clearModal" aria-label="关闭">×</button>
+      </div>
+      <p class="modal-body-text">
+        此操作将永久删除本地 <code>failed_ledger.json</code> 中的全部历史失败记录，且不可撤销。
+      </p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" data-close-modal="clearModal">取消</button>
+        <button type="button" class="btn btn-danger" id="confirmClearBtn">确认清空</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
