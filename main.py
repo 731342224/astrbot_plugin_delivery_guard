@@ -33,7 +33,7 @@ from .core.ledger import (
 )
 
 PLUGIN_NAME = "astrbot_plugin_delivery_guard"
-_FALLBACK_VERSION = "1.1.0"
+_FALLBACK_VERSION = "1.1.1"
 _MAX_CACHE_ENTRIES = 200
 _TOOL_OUTPUT_CHAR_LIMIT = 2500
 

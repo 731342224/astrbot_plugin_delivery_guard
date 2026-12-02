@@ -1,11 +1,12 @@
 name: astrbot_plugin_delivery_guard
 display_name: 发送失败记账与感知管家
 desc: 纯失败记账 + 区分故障环节与中文归因 + 回复/主动双路径监听 + 多会话隔离与防污染单次注入 + WebUI 可视化管理。
-version: 1.1.0
+version: 1.1.1
 author: 夜玄
 repo: https://github.com/731342224/astrbot_plugin_delivery_guard
 astrbot_version: ">=4.16,<5"
 views:
   - name: delivery-ledger
+    target: plugin_page
     title: 发送失败账本
-    desc: 查看平台投递失败、大模型 API 报错与插件异常统计及明细，支持单条标记/删除与一键清理
+    description: 查看平台投递失败、大模型 API 报错与插件异常统计及明细，支持单条标记/删除与一键清理

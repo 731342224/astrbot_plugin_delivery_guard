@@ -48,7 +48,7 @@ const initialPrefs = loadPrefs();
 const state = {
   connected: false,
   overview: {
-    version: "1.1.0",
+    version: "1.1.1",
     today_total: 0,
     period_total: 0,
     total_records: 0,
@@ -310,7 +310,7 @@ function renderSummary() {
   const retentionDays = Number(ov.retention_days || 14);
   const todayStr = formatDayKey(new Date());
 
-  document.getElementById("versionBadge").textContent = `v${ov.version || "1.1.0"}`;
+  document.getElementById("versionBadge").textContent = `v${ov.version || "1.1.1"}`;
   document.getElementById("autoNotifyPill").textContent = `自动播报：${
     ov.auto_notify_ai_on_next_turn ? "开启" : "关闭"
   }`;
@@ -672,7 +672,7 @@ function getExportPayload() {
   return {
     exported_at: new Date().toISOString(),
     plugin: PLUGIN_NAME,
-    version: state.overview.version || "1.1.0",
+    version: state.overview.version || "1.1.1",
     scope,
     count: records.length,
     records,

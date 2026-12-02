@@ -4,6 +4,14 @@
 
 ---
 
+## [v1.1.1] - 2026-12-02
+### 🐛 修复
+- **修复 AstrBot v4.30+ 下 `metadata.yaml` 校验失败导致中文名与侧边栏标题回退的问题**：
+  - 将 `views` 配置项中的非法字段 `desc` 修正为 `ViewSpec` 规范字段 `description`，并显式声明 `target: plugin_page`，避免 Pydantic 触发 `extra_forbidden` 回退默认元数据。
+  - 在打包脚本 `scripts/pack.mjs` 中补充对 `views` 元数据字段的自动校验。
+
+---
+
 ## [v1.1.0] - 2026-12-01
 ### ✨ 新增与核心改进
 - **补齐普通对话回复的投递失败监听**：
