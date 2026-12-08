@@ -4,6 +4,19 @@
 
 ---
 
+## [v1.1.2] - 2026-12-08
+### 🐛 修复
+- **修复唤醒/定时事件投递异常被重复记账的问题**：
+  - 引入基于 `contextvars` 的单次投递作用域与异常去重标记，避免 `event.send` / `event.send_streaming` 内部委托调用 `context.send_message` 抛出同一异常或返回失败结果时，在 `主动推送/定时消息投递` 与 `对话回复投递` 两个环节各记一次账。
+- **修复 `MessageSession` 对象 `origin` 被截断为纯数字 ID 的问题**：
+  - 优化 `_extract_origin()` 解析逻辑，优先识别 `unified_msg_origin` 或由 `platform_name`/`platform_id`/`platform`、`message_type`、`session_id` 拼接完整 UMO（如 `telegram:FriendMessage:7275120028`），并在活动投递作用域内自动补全缺失的平台前缀，消除无法匹配当前会话的“孤儿记录”。
+
+### ✨ 改进
+- **新增插件图标 `logo.png`**：添加 256×256 插件图标以适配 AstrBot WebUI 与插件市场展示。
+- **完善 Git 仓库规范文件**：补充 `.gitignore` 与 MIT `LICENSE`，更新打包校验脚本与相关文档。
+
+---
+
 ## [v1.1.1] - 2026-12-02
 ### 🐛 修复
 - **修复 AstrBot v4.30+ 下 `metadata.yaml` 校验失败导致中文名与侧边栏标题回退的问题**：

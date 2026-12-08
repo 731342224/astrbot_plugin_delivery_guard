@@ -1,7 +1,7 @@
 # 🛡️ 发送失败记账与感知管家 (`astrbot_plugin_delivery_guard`)
 
 > 适用框架：AstrBot `>=4.16,<5`  
-> 当前版本：`v1.1.1`
+> 当前版本：`v1.1.2`
 
 ## 核心设计哲学
 
@@ -25,6 +25,9 @@
 ```text
 astrbot_plugin_delivery_guard/
 ├── metadata.yaml
+├── logo.png
+├── LICENSE
+├── .gitignore
 ├── _conf_schema.json
 ├── CHANGELOG.md
 ├── README.md

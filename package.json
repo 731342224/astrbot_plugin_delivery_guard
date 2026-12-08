@@ -1,0 +1,13 @@
+{
+  "name": "astrbot-plugin-delivery-guard-dev",
+  "private": true,
+  "type": "module",
+  "description": "Local development, preview, testing, and packaging scripts for astrbot_plugin_delivery_guard (never shipped or required at plugin runtime).",
+  "scripts": {
+    "preview": "node scripts/dev_preview.mjs",
+    "test:js": "node --test tests/test_panel_helpers.mjs",
+    "test:py": "python -m unittest discover -s tests -t . -v",
+    "check": "node scripts/pack.mjs --check-only",
+    "pack": "node scripts/pack.mjs"
+  }
+}

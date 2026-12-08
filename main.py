@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import functools
 import json
 import math
@@ -33,9 +34,12 @@ from .core.ledger import (
 )
 
 PLUGIN_NAME = "astrbot_plugin_delivery_guard"
-_FALLBACK_VERSION = "1.1.1"
+_FALLBACK_VERSION = "1.1.2"
 _MAX_CACHE_ENTRIES = 200
 _TOOL_OUTPUT_CHAR_LIMIT = 2500
+_ACTIVE_DELIVERY_SCOPE: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
+    "_delivery_guard_active_scope", default=None
+)
 
 
 def _load_plugin_version() -> str:
@@ -135,16 +139,55 @@ class DeliveryGuardPlugin(Star):
         return self._parse_bool_config("notify_global_errors", False)
 
     @staticmethod
-    def _extract_origin(obj: Any) -> str:
+    def _extract_origin(obj: Any, _depth: int = 0) -> str:
         if obj is None:
             return ""
         if isinstance(obj, str):
             return obj.strip()
-        for attr in ("unified_msg_origin", "session_id", "origin"):
+
+        umo = getattr(obj, "unified_msg_origin", None)
+        if umo:
+            return str(umo).strip()
+
+        sid = getattr(obj, "session_id", None)
+        msg_type = getattr(obj, "message_type", None)
+        platform = (
+            getattr(obj, "platform_name", None)
+            or getattr(obj, "platform_id", None)
+            or getattr(obj, "platform", None)
+        )
+        if platform and msg_type is not None and sid:
+            msg_type_val = getattr(msg_type, "value", msg_type)
+            if msg_type_val:
+                return f"{str(platform).strip()}:{str(msg_type_val).strip()}:{str(sid).strip()}"
+
+        if _depth < 1:
+            nested = getattr(obj, "session", None)
+            if nested is not None and nested is not obj:
+                nested_origin = DeliveryGuardPlugin._extract_origin(nested, _depth=_depth + 1)
+                if nested_origin:
+                    return nested_origin
+
+        for attr in ("origin", "session_id"):
             val = getattr(obj, attr, None)
             if val:
                 return str(val).strip()
         return ""
+
+    @staticmethod
+    def _is_exc_recorded(exc: BaseException, local_seen: Optional[set[int]] = None) -> bool:
+        if getattr(exc, "_dg_delivery_recorded", False):
+            return True
+        return local_seen is not None and id(exc) in local_seen
+
+    @staticmethod
+    def _mark_exc_recorded(exc: BaseException, local_seen: Optional[set[int]] = None) -> None:
+        if local_seen is not None:
+            local_seen.add(id(exc))
+        try:
+            setattr(exc, "_dg_delivery_recorded", True)
+        except (AttributeError, TypeError):
+            pass
 
     @staticmethod
     def _extract_message_text(message: Any) -> str:
@@ -254,15 +297,23 @@ class DeliveryGuardPlugin(Star):
                                 reason=fail_reason,
                                 failure_stage="proactive_delivery",
                             )
+                            active_scope = _ACTIVE_DELIVERY_SCOPE.get()
+                            if active_scope is not None:
+                                active_scope["recorded"] = True
                         return result
                     except Exception as exc:
-                        self._record_delivery_failure(
-                            session=session,
-                            message_chain=message_chain,
-                            reason=f"{type(exc).__name__}: {exc}",
-                            exc=exc,
-                            failure_stage="proactive_delivery",
-                        )
+                        if not self._is_exc_recorded(exc):
+                            self._record_delivery_failure(
+                                session=session,
+                                message_chain=message_chain,
+                                reason=f"{type(exc).__name__}: {exc}",
+                                exc=exc,
+                                failure_stage="proactive_delivery",
+                            )
+                            self._mark_exc_recorded(exc)
+                            active_scope = _ACTIVE_DELIVERY_SCOPE.get()
+                            if active_scope is not None:
+                                active_scope["recorded"] = True
                         raise
 
                 guarded_send_message._delivery_guard_wrapped = True  # type: ignore[attr-defined]
@@ -329,20 +380,28 @@ class DeliveryGuardPlugin(Star):
             async def guarded_event_send(message: Any, *args: Any, **kwargs: Any):
                 if self._unloaded:
                     return await orig_send(message, *args, **kwargs)
+                parent_scope = _ACTIVE_DELIVERY_SCOPE.get()
+                if parent_scope is None:
+                    scope: Dict[str, Any] = {"recorded": False, "event_origin": self._extract_origin(event)}
+                    token = _ACTIVE_DELIVERY_SCOPE.set(scope)
+                else:
+                    scope = parent_scope
+                    token = None
                 try:
                     result = await orig_send(message, *args, **kwargs)
                     fail_reason = self._detect_delivery_failure_result(result)
-                    if fail_reason:
+                    if fail_reason and not scope["recorded"]:
                         self._record_delivery_failure(
                             session=event,
                             message_chain=message,
                             reason=fail_reason,
                             failure_stage="reply_delivery",
                         )
+                        scope["recorded"] = True
                     return result
                 except Exception as exc:
-                    if id(exc) not in recorded_excs:
-                        recorded_excs.add(id(exc))
+                    if not scope["recorded"] and not self._is_exc_recorded(exc, recorded_excs):
+                        self._mark_exc_recorded(exc, recorded_excs)
                         self._record_delivery_failure(
                             session=event,
                             message_chain=message,
@@ -350,7 +409,11 @@ class DeliveryGuardPlugin(Star):
                             exc=exc,
                             failure_stage="reply_delivery",
                         )
+                        scope["recorded"] = True
                     raise
+                finally:
+                    if token is not None:
+                        _ACTIVE_DELIVERY_SCOPE.reset(token)
 
             guarded_event_send._delivery_guard_wrapped = True  # type: ignore[attr-defined]
             event.send = guarded_event_send
@@ -382,10 +445,17 @@ class DeliveryGuardPlugin(Star):
                 else:
                     wrapped_gen = generator
 
+                parent_scope = _ACTIVE_DELIVERY_SCOPE.get()
+                if parent_scope is None:
+                    scope: Dict[str, Any] = {"recorded": False, "event_origin": self._extract_origin(event)}
+                    token = _ACTIVE_DELIVERY_SCOPE.set(scope)
+                else:
+                    scope = parent_scope
+                    token = None
                 try:
                     result = await orig_stream(wrapped_gen, *args, **kwargs)
                     fail_reason = self._detect_delivery_failure_result(result)
-                    if fail_reason:
+                    if fail_reason and not scope["recorded"]:
                         preview = " ".join(collected).strip() or self._extract_event_reply_preview(event)
                         self._record_delivery_failure(
                             session=event,
@@ -393,10 +463,11 @@ class DeliveryGuardPlugin(Star):
                             reason=fail_reason,
                             failure_stage="reply_delivery",
                         )
+                        scope["recorded"] = True
                     return result
                 except Exception as exc:
-                    if id(exc) not in recorded_excs:
-                        recorded_excs.add(id(exc))
+                    if not scope["recorded"] and not self._is_exc_recorded(exc, recorded_excs):
+                        self._mark_exc_recorded(exc, recorded_excs)
                         preview = " ".join(collected).strip() or self._extract_event_reply_preview(event)
                         self._record_delivery_failure(
                             session=event,
@@ -405,7 +476,11 @@ class DeliveryGuardPlugin(Star):
                             exc=exc,
                             failure_stage="reply_delivery",
                         )
+                        scope["recorded"] = True
                     raise
+                finally:
+                    if token is not None:
+                        _ACTIVE_DELIVERY_SCOPE.reset(token)
 
             guarded_event_send_streaming._delivery_guard_wrapped = True  # type: ignore[attr-defined]
             event.send_streaming = guarded_event_send_streaming
@@ -434,6 +509,13 @@ class DeliveryGuardPlugin(Star):
     ) -> None:
         try:
             origin = self._extract_origin(session)
+            active_scope = _ACTIVE_DELIVERY_SCOPE.get()
+            if active_scope is not None:
+                event_origin = str(active_scope.get("event_origin") or "").strip()
+                if event_origin and (
+                    not origin or (":" not in origin and event_origin.endswith(f":{origin}"))
+                ):
+                    origin = event_origin
             content = self._extract_message_text(message_chain)
             rec = self.ledger.add_record(
                 failure_type="delivery_error",
