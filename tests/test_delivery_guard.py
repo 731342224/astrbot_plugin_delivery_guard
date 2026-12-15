@@ -351,12 +351,12 @@ class DeliveryGuardTestCase(unittest.TestCase):
 
                 tool_res = await plugin.check_failed_ledger(ev3, limit=float("inf"))
                 self.assertIn("对话回复投递", tool_res)
-                self.assertLessEqual(len(tool_res), 2600)
+                self.assertLessEqual(len(tool_res), 700)
 
-                self.assertEqual(PLUGIN_VERSION, "1.1.2")
+                self.assertEqual(PLUGIN_VERSION, "1.1.3")
                 st_ov, ov_res = await plugin.api_overview()
                 self.assertEqual(st_ov, 200)
-                self.assertEqual(ov_res["version"], "1.1.2")
+                self.assertEqual(ov_res["version"], "1.1.3")
 
                 rec_id = ev2_recs[0]["record_id"]
                 _req_proxy._body = {"record_id": rec_id}
@@ -508,6 +508,87 @@ class DeliveryGuardTestCase(unittest.TestCase):
                 self.assertEqual(len(recs3), 1)
                 self.assertEqual(recs3[0]["failure_stage"], "reply_delivery")
                 self.assertEqual(recs3[0]["target_origin"], "telegram:FriendMessage:7275120028")
+
+        run_coro(_run())
+
+    def test_tool_schema_sanitization_compact_output_and_concurrency(self):
+        # 1. 参数容错清洗校验
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit(None), 5)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit(True), 5)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit(False), 5)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit(" #5 "), 5)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit("#12"), 12)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit("999"), 20)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit("-2"), 1)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit("0"), 1)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit("abc"), 5)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit(float("inf")), 5)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit(float("nan")), 5)
+        self.assertEqual(DeliveryGuardPlugin._parse_tool_limit(3.8), 3)
+
+        # 2. Schema 精简与多插件边界声明校验
+        doc = DeliveryGuardPlugin.check_failed_ledger.__doc__ or ""
+        self.assertIn("日记", doc)
+        self.assertIn("记忆", doc)
+        self.assertIn("limit(number)", doc)
+        self.assertLess(len(doc), 150)
+
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmp:
+                _StarTools._dir = tmp
+                ctx = types.SimpleNamespace(register_web_api=lambda *a, **kw: None)
+                plugin = DeliveryGuardPlugin(ctx, config={"notify_global_errors": False})
+                ev = types.SimpleNamespace(
+                    unified_msg_origin="telegram:FriendMessage:999",
+                    message_str="检查发送状态",
+                    message_obj=types.SimpleNamespace(message_id="m_tool"),
+                )
+
+                # 空账本紧凑返回
+                self.assertEqual(await plugin.check_failed_ledger(ev), "无失败记录")
+
+                # 写入 12 条带换行及超长报错的记录
+                for i in range(12):
+                    plugin.ledger.add_record(
+                        failure_type="delivery_error",
+                        failure_stage="reply_delivery",
+                        error_reason=f"TimedOut: Timed out\n line1\n line2 very long detail {'x' * 80} #{i}",
+                        target_origin="telegram:FriendMessage:999",
+                        content=f"第一行消息 {i}\n第二行换行内容 {'y' * 40}",
+                    )
+
+                # 默认条数=5、单行紧凑格式、去重复分类、总长度受控
+                res_default = await plugin.check_failed_ledger(ev)
+                lines = res_default.splitlines()
+                self.assertTrue(lines[0].startswith("近期失败(5条):"))
+                self.assertEqual(len(lines), 6)
+                self.assertNotIn("平台投递失败", res_default)
+                self.assertLessEqual(len(res_default), 650)
+                for line in lines[1:]:
+                    self.assertIn(" | 对话回复投递/请求超时 | 未报 | ", line)
+                    self.assertRegex(line, r"^\d{2}-\d{2} \d{2}:\d{2} \| ")
+
+                # 字符串带 # 清洗与超预算截断
+                res_many = await plugin.check_failed_ledger(ev, limit=" #20 ")
+                self.assertIn("...其余", res_many)
+                self.assertLessEqual(len(res_many), 700)
+
+                # 并发锁生效校验（调用期间持锁，结束后释放，连续批量调用结果一致）
+                observed_locked = []
+                orig_get_recent = plugin.ledger.get_recent_records
+
+                def wrapped_get_recent(*args, **kwargs):
+                    observed_locked.append(plugin._get_tool_lock().locked())
+                    return orig_get_recent(*args, **kwargs)
+
+                plugin.ledger.get_recent_records = wrapped_get_recent
+                results = []
+                for lim in (" #3 ", 3, "invalid"):
+                    results.append(await plugin.check_failed_ledger(ev, limit=lim))
+                    self.assertFalse(plugin._get_tool_lock().locked())
+                self.assertEqual(observed_locked, [True, True, True])
+                self.assertEqual(results[0], results[1])
+                self.assertTrue(results[2].startswith("近期失败(5条):"))
 
         run_coro(_run())
 

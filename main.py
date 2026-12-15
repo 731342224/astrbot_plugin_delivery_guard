@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
 import json
@@ -27,16 +28,19 @@ except Exception:  # pragma: no cover - 旧版本自动回退到 system_prompt
 
 from .core.ledger import (
     FAILURE_STAGE_NAMES,
-    FAILURE_TYPE_NAMES,
     FailedLedger,
     _truncate_text,
     resolve_failure_stage,
 )
 
 PLUGIN_NAME = "astrbot_plugin_delivery_guard"
-_FALLBACK_VERSION = "1.1.2"
+_FALLBACK_VERSION = "1.1.3"
 _MAX_CACHE_ENTRIES = 200
-_TOOL_OUTPUT_CHAR_LIMIT = 2500
+_TOOL_DEFAULT_LIMIT = 5
+_TOOL_MAX_LIMIT = 20
+_TOOL_OUTPUT_CHAR_LIMIT = 650
+_TOOL_CONTENT_MAX_LEN = 28
+_TOOL_REASON_MAX_LEN = 48
 _ACTIVE_DELIVERY_SCOPE: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
     "_delivery_guard_active_scope", default=None
 )
@@ -85,6 +89,7 @@ class DeliveryGuardPlugin(Star):
         # 有界有序容器：防止多并发下 .clear() 误删在途请求
         self._pending_confirm: OrderedDict[str, List[str]] = OrderedDict()
         self._recent_prompts: OrderedDict[str, str] = OrderedDict()
+        self._tool_lock: Optional[asyncio.Lock] = None
 
         # 保存原始方法与自身包装器引用，用于卸载时安全还原
         self._unloaded = False
@@ -719,53 +724,81 @@ class DeliveryGuardPlugin(Star):
     # 3. AI 主动翻查账本工具 (@llm_tool)
     # =========================================================================
 
+    def _get_tool_lock(self) -> asyncio.Lock:
+        if self._tool_lock is None:
+            self._tool_lock = asyncio.Lock()
+        return self._tool_lock
+
+    @staticmethod
+    def _parse_tool_limit(
+        raw_limit: Any,
+        default: int = _TOOL_DEFAULT_LIMIT,
+        max_limit: int = _TOOL_MAX_LIMIT,
+    ) -> int:
+        if raw_limit is None or isinstance(raw_limit, bool):
+            return default
+        val: Any = raw_limit
+        if isinstance(val, str):
+            val = val.strip().lstrip("#").strip("\"' \t\r\n")
+            if not val:
+                return default
+        try:
+            num = float(val)
+            if math.isfinite(num):
+                return max(1, min(max_limit, int(num)))
+        except (TypeError, ValueError):
+            pass
+        return default
+
+    @staticmethod
+    def _compact_one_line(text: Any, max_len: int) -> str:
+        collapsed = re.sub(r"\s+", " ", str(text or "")).strip()
+        if not collapsed:
+            return "无"
+        return _truncate_text(collapsed, max_len)
+
+    @staticmethod
+    def _format_short_time(failed_at: Any) -> str:
+        s = str(failed_at or "").strip()
+        if len(s) >= 16 and s[4] == "-" and s[7] == "-":
+            return s[5:16]
+        return s[:16] or "--:--"
+
     @llm_tool(name="check_failed_ledger")
-    async def check_failed_ledger(self, event: AstrMessageEvent, limit: int = 10) -> str:
-        """查询近期消息发送失败与大模型调用异常的账本记录。当用户询问“刚才是不是出错了”、“为什么没发出来”、“前天有没有漏发消息”或核对历史发送情况时调用。
+    async def check_failed_ledger(self, event: AstrMessageEvent, limit: int = _TOOL_DEFAULT_LIMIT) -> str:
+        """查当前会话近期消息发送失败或LLM报错记录。仅在核实漏发、超时、未收到回复时调用；不用于查日记、记忆、相册或普通聊天记录。
 
         Args:
-            limit(number): 返回最近失败记录的条数，默认 10，最大 50。
+            limit(number): 返回条数，默认5，最大20。
         """
         try:
-            parsed_limit = 10
-            if limit is not None:
-                try:
-                    num = float(limit)
-                    if math.isfinite(num):
-                        parsed_limit = int(num)
-                except (TypeError, ValueError):
-                    parsed_limit = 10
-
+            parsed_limit = self._parse_tool_limit(limit)
             origin = self._extract_origin(event)
-            records = self.ledger.get_recent_records(
-                limit=parsed_limit,
-                target_origin=origin,
-                include_global=self._is_notify_global_enabled(),
-            )
+            async with self._get_tool_lock():
+                records = self.ledger.get_recent_records(
+                    limit=parsed_limit,
+                    target_origin=origin,
+                    include_global=self._is_notify_global_enabled(),
+                )
             if not records:
-                return "当前会话近期没有任何发送或调用失败记录，之前消息均已正常处理。"
+                return "无失败记录"
 
-            header = f"共查到最近 {len(records)} 条失败记录（按时间倒序，详情已做截断摘要）："
+            header = f"近期失败({len(records)}条):"
             chunks: List[str] = [header]
             total_len = len(header)
 
             for idx, rec in enumerate(records, start=1):
-                ftype = rec.get("failure_type", "")
-                ftype_cn = FAILURE_TYPE_NAMES.get(ftype, ftype)
+                ftype = str(rec.get("failure_type") or "")
                 stage = resolve_failure_stage(str(rec.get("failure_stage") or ""), ftype)
                 stage_cn = FAILURE_STAGE_NAMES.get(stage, stage)
-                notify_state = "已播报" if rec.get("notified_to_ai") else "尚未播报"
-                short_content = _truncate_text(rec.get("content", "（无）"), 80)
-                short_reason = _truncate_text(rec.get("error_reason", "（无）"), 180)
-                entry = (
-                    f"{idx}. [{rec.get('failed_at', '')}] "
-                    f"【{stage_cn} | {ftype_cn} / {rec.get('error_label', '其他异常')}】"
-                    f"（{notify_state}）"
-                    f"\n   涉及内容：{short_content}"
-                    f"\n   错误摘要：{short_reason}"
-                )
+                label = str(rec.get("error_label") or "其他异常").strip()
+                notify_state = "已报" if rec.get("notified_to_ai") else "未报"
+                time_str = self._format_short_time(rec.get("failed_at"))
+                short_content = self._compact_one_line(rec.get("content"), _TOOL_CONTENT_MAX_LEN)
+                short_reason = self._compact_one_line(rec.get("error_reason"), _TOOL_REASON_MAX_LEN)
+                entry = f"{time_str} | {stage_cn}/{label} | {notify_state} | {short_content} | {short_reason}"
                 if total_len + len(entry) + 1 > _TOOL_OUTPUT_CHAR_LIMIT and len(chunks) > 1:
-                    chunks.append(f"（已达到工具输出长度上限，其余 {len(records) - idx + 1} 条可在 WebUI 账本查看）")
+                    chunks.append(f"...其余 {len(records) - idx + 1} 条略")
                     break
                 chunks.append(entry)
                 total_len += len(entry) + 1
@@ -773,7 +806,7 @@ class DeliveryGuardPlugin(Star):
             return "\n".join(chunks)
         except Exception as exc:
             logger.error(f"[{PLUGIN_NAME}] check_failed_ledger 工具执行异常: {exc}")
-            return f"查询失败账本时发生内部异常：{exc}"
+            return f"查账异常: {type(exc).__name__}"
 
     # =========================================================================
     # 4. WebUI 侧边栏 API 路由

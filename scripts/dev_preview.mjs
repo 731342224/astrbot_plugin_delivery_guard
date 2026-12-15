@@ -191,7 +191,7 @@ const MOCK_BRIDGE_SNIPPET = `
 
     return {
       status: "ok",
-      version: "1.1.2",
+      version: "1.1.3",
       today_total,
       period_total: records.length,
       total_records: records.length,

@@ -73,7 +73,7 @@ with zipfile.ZipFile(out, "r") as zf:
         assert "__pycache__" not in n and not n.endswith(".pyc")
         assert "/scripts/" not in n and "/tests/" not in n and not n.endswith("package.json")
     meta = zf.read("astrbot_plugin_delivery_guard/metadata.yaml").decode("utf-8")
-    assert "version: 1.1.2" in meta, "metadata.yaml version mismatch"
+    assert "version: 1.1.3" in meta, "metadata.yaml version mismatch"
     assert "astrbot_plugin_delivery_guard/logo.png" in names, "zip missing logo.png"
     views_section = meta.split("views:", 1)[1] if "views:" in meta else ""
     assert "target: plugin_page" in views_section, "metadata.yaml view missing target: plugin_page"

@@ -48,7 +48,7 @@ const initialPrefs = loadPrefs();
 const state = {
   connected: false,
   overview: {
-    version: "1.1.2",
+    version: "1.1.3",
     today_total: 0,
     period_total: 0,
     total_records: 0,
